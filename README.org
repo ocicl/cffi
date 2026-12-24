@@ -2,9 +2,14 @@
 
 CFFI, the Common Foreign Function Interface, purports to be a portable foreign function interface for Common Lisp.
 
+This package is the upstream source below plus a temporary patch,
+=egcl.patch=, that adds Evergreen Common Lisp (EGCL) support.
+=prep.sh= applies it before packaging.  Remove both once
+https://github.com/cffi/cffi/pull/448 is merged.
+
 |---------+--------------------------------------------------------------|
 | source  | git:https://github.com/cffi/cffi.git                         |
-| commit  | 2ab846a                                                      |
+| commit  | 0000000                                                      |
 | systems | cffi cffi-libffi cffi-toolchain cffi-grovel cffi-uffi-compat |
 |---------+--------------------------------------------------------------|
  
