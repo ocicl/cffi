@@ -1,48 +1,97 @@
-diff --git a/cffi-tests.asd b/cffi-tests.asd
-index e930988..5d1115e 100644
---- a/cffi-tests.asd
-+++ b/cffi-tests.asd
-@@ -54,7 +54,8 @@
-   :description "Unit tests for CFFI."
-   ;; bordeaux-threads is only wanted by LOAD-CORE-FOUNDATION, which only
-   ;; runs on Darwin -- and it refuses to load on CLISP at all.
--  :depends-on ("uiop" "cffi-grovel" "cffi-libffi" #+darwin "bordeaux-threads"
-+  ;; EGCL passes structures by value through its own ABI layer, not libffi.
-+  :depends-on ("uiop" "cffi-grovel" #-egcl "cffi-libffi" #+darwin "bordeaux-threads"
-                #-ecl "rt" #+ecl (:require "rt"))
+From 22402fd661842ccaa6e2985ff77155e8741015a4 Mon Sep 17 00:00:00 2001
+From: Anthony Green <green@moxielogic.com>
+Date: Wed, 23 Dec 2026 16:57:37 -0500
+Subject: [PATCH] Add an EGCL backend
+
+EGCL (Evergreen Common Lisp) is a new Common Lisp implementation. Its
+EGCL-FFI package provides foreign memory, libraries, scalar and variadic
+calls, structures by value and callbacks, and src/cffi-egcl.lisp maps
+CFFI-SYS onto it.
+
+Calls go through EGCL-FFI:FOREIGN-CALL with lists of types and
+arguments. A variadic call passes its fixed argument count, so the
+runtime can apply the C ABI's rules to the rest. Structures by value
+use EGCL-FFI:FOREIGN-CALL-BUFFERED. src/cffi-egcl-fsbv.lisp installs
+it as *FOREIGN-STRUCTURES-BY-VALUE*, and cffi-fsbv loads that file on
+EGCL in place of cffi-fsbv-libffi, as it does for Miser, so EGCL needs
+neither libffi nor a C compiler for them.
+
+DEFCALLBACK keeps one C entry per name and dispatches through the
+function currently registered for it, so a redefinition with the same
+signature keeps the pointer C already holds. EGCL does not pin Lisp
+vectors for C, so WITH-POINTER-TO-VECTOR-DATA copies the elements into
+foreign storage with their own type and copies them back on exit.
+
+On EGCL (Linux x86-64), 347 of the 352 tests in cffi-tests pass. The
+three FSBV tests marked as expected failures also fail on SBCL. The
+other two fail because of EGCL itself: DOCUMENTATION does not yet
+return the docstring of a variadic DEFCFUN, and EGCL has no specialized
+(UNSIGNED-BYTE 32) arrays, so SHAREABLE-VECTOR.UINT32 cannot tell the
+element size. cl+ssl, which uses DEFCALLBACK for its Lisp BIO, loads
+and completes TLS handshakes. SBCL is unaffected and passes as before.
+---
+ cffi-fsbv.asd           |   6 +-
+ cffi.asd                |   3 +-
+ doc/cffi-manual.texinfo |   4 +-
+ src/cffi-egcl-fsbv.lisp | 203 ++++++++++++++++++++++
+ src/cffi-egcl.lisp      | 376 ++++++++++++++++++++++++++++++++++++++++
+ 5 files changed, 587 insertions(+), 5 deletions(-)
+ create mode 100644 src/cffi-egcl-fsbv.lisp
+ create mode 100644 src/cffi-egcl.lisp
+
+diff --git a/cffi-fsbv.asd b/cffi-fsbv.asd
+index 4123f00..2e8f0b6 100644
+--- a/cffi-fsbv.asd
++++ b/cffi-fsbv.asd
+@@ -30,8 +30,10 @@
+   :maintainer "Luis Oliveira <loliveira@common-lisp.net>"
+   :licence "MIT"
+   :depends-on ("cffi"
+-               (:feature (:not (:and :miser :miser-ffi-full)) "cffi-fsbv-libffi"))
++               (:feature (:not (:or (:and :miser :miser-ffi-full) :egcl))
++                "cffi-fsbv-libffi"))
    :components
-   ((:module "tests"
+   ((:module "src"
+     :components
+-    ((:file "cffi-miser-fsbv" :if-feature (:and :miser :miser-ffi-full))))))
++    ((:file "cffi-miser-fsbv" :if-feature (:and :miser :miser-ffi-full))
++     (:file "cffi-egcl-fsbv" :if-feature :egcl)))))
 diff --git a/cffi.asd b/cffi.asd
-index 61781ef..95e53c0 100644
+index a415c20..f19f632 100644
 --- a/cffi.asd
 +++ b/cffi.asd
 @@ -28,7 +28,7 @@
  
  (in-package :asdf)
  
--#-(or openmcl mcl sbcl cmucl scl clisp lispworks ecl allegro cormanlisp abcl mkcl clasp cl-amiga)
-+#-(or openmcl mcl sbcl cmucl scl clisp lispworks ecl allegro cormanlisp abcl mkcl clasp cl-amiga egcl)
+-#-(or openmcl mcl sbcl cmucl scl clisp lispworks ecl allegro cormanlisp abcl mkcl clasp cl-amiga miser)
++#-(or openmcl mcl sbcl cmucl scl clisp lispworks ecl allegro cormanlisp abcl mkcl clasp cl-amiga miser egcl)
  (error "Sorry, this Lisp is not yet supported.  Patches welcome!")
  
  (defsystem "cffi"
-@@ -61,6 +61,7 @@
-      (:file "cffi-abcl" :if-feature :abcl)
-      (:file "cffi-mkcl" :if-feature :mkcl)
+@@ -64,6 +64,7 @@
       (:file "cffi-clasp" :if-feature :clasp)
-+     (:file "cffi-egcl" :if-feature :egcl)
       (:file "cffi-clamiga" :if-feature :cl-amiga)
+      (:file "cffi-miser" :if-feature :miser)
++     (:file "cffi-egcl" :if-feature :egcl)
       (:file "utils")
       (:file "darwin-frameworks" :if-feature :darwin)
-@@ -71,6 +72,9 @@
-      (:file "strings")
-      (:file "structures")
-      (:file "functions")
-+     ;; EGCL calls aggregates through its own ABI layer, so it needs
-+     ;; neither libffi nor a C compiler for structures by value.
-+     (:file "cffi-egcl-fsbv" :if-feature :egcl)
-      (:file "foreign-vars")
-      (:file "features")))))
+      (:file "libraries")
+diff --git a/doc/cffi-manual.texinfo b/doc/cffi-manual.texinfo
+index 8b4592e..dc89661 100644
+--- a/doc/cffi-manual.texinfo
++++ b/doc/cffi-manual.texinfo
+@@ -379,8 +379,8 @@ dependencies.
  
+ @cffi{} supports various free and commercial Lisp implementations:
+ @acronym{ABCL}, Allegro CL, Clasp, @sc{clisp}, Clozure CL,
+-@acronym{CMUCL}, Corman CL, @acronym{ECL}, @acronym{GCL}, LispWorks,
+-@acronym{MCL}, Miser, @acronym{SBCL} and the Scieneer CL.
++@acronym{CMUCL}, Corman CL, @acronym{ECL}, @acronym{EGCL}, @acronym{GCL},
++LispWorks, @acronym{MCL}, Miser, @acronym{SBCL} and the Scieneer CL.
+ 
+ In general, you should work with the latest versions of each
+ implementation since those will usually be tested against recent
 diff --git a/src/cffi-egcl-fsbv.lisp b/src/cffi-egcl-fsbv.lisp
 new file mode 100644
 index 0000000..24f7f83
@@ -634,3 +683,6 @@ index 0000000..097e2d0
 +
 +(defun native-namestring (pathname)
 +  (namestring pathname))
+-- 
+2.56.1
+
