@@ -9,7 +9,7 @@ https://github.com/cffi/cffi/pull/448 is merged.
 
 |---------+--------------------------------------------------------------|
 | source  | git:https://github.com/cffi/cffi.git                         |
-| commit  | 8182074                                                      |
+| commit  | a45ef8a                                                      |
 | systems | cffi cffi-libffi cffi-toolchain cffi-grovel cffi-uffi-compat |
 |---------+--------------------------------------------------------------|
  
